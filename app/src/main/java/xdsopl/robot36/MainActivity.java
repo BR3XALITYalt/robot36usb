@@ -169,6 +169,7 @@ public class MainActivity extends AppCompatActivity {
 	private MediaProjection projection;
 	private ServiceConnection captureConnection;
 	private Decoder decoder;
+	private WefaxDecoder wefaxDecoder;
 	private Menu menu;
 	private String currentMode;
 	private String language;
@@ -531,6 +532,7 @@ public class MainActivity extends AppCompatActivity {
 			recordBuffer = new float[frameCount * outputChannels];
 			shortBuffer = null;
 			channelSelect = recordChannel;
+			wefaxDecoder = null;
 			decoder = new Decoder(scopeBuffer, imageBuffer, getString(R.string.raw_mode), recordRate);
 			decoder.setMode(currentMode);
 			stft = new ShortTimeFourierTransform(recordRate / binWidthHz, 3);
@@ -762,6 +764,36 @@ public class MainActivity extends AppCompatActivity {
 		setTitle(str);
 	}
 
+	private boolean isWefaxMode(String name) {
+		return name != null && (name.equals(getString(R.string.wefax_ioc576_120)) ||
+				name.equals(getString(R.string.wefax_ioc576_60)) ||
+				name.equals(getString(R.string.wefax_ioc288_120)) ||
+				name.equals(getString(R.string.wefax_ioc288_60)));
+	}
+
+	private int getWefaxIoc(String name) {
+		return name != null && (name.equals(getString(R.string.wefax_ioc576_120)) ||
+				name.equals(getString(R.string.wefax_ioc576_60))) ? 576 : 288;
+	}
+
+	private int getWefaxLpm(String name) {
+		return name != null && (name.equals(getString(R.string.wefax_ioc576_120)) ||
+				name.equals(getString(R.string.wefax_ioc288_120))) ? 120 : 60;
+	}
+
+	private int getActiveSampleRate() {
+		return fileReader != null ? fileReader.getSampleRate() : recordRate;
+	}
+
+	private WefaxDecoder activeWefaxDecoder() {
+		int sampleRate = getActiveSampleRate();
+		int ioc = getWefaxIoc(currentMode);
+		int lpm = getWefaxLpm(currentMode);
+		if (wefaxDecoder == null || !wefaxDecoder.matches(sampleRate, ioc, lpm))
+			wefaxDecoder = new WefaxDecoder(imageBuffer, sampleRate, ioc, lpm);
+		return wefaxDecoder;
+	}
+
 	private void setMode(String name) {
 		int icon;
 		if (name.equals(getString(R.string.auto_mode)))
@@ -770,8 +802,16 @@ public class MainActivity extends AppCompatActivity {
 			icon = R.drawable.baseline_lock_24;
 		menu.findItem(R.id.action_toggle_mode).setIcon(icon);
 		currentMode = name;
-		if (decoder != null)
-			decoder.setMode(currentMode);
+		if (isWefaxMode(currentMode)) {
+			if (decoder != null)
+				decoder.setMode(getString(R.string.auto_mode));
+			wefaxDecoder = null;
+			setStatus(activeWefaxDecoder().getStatus());
+		} else {
+			wefaxDecoder = null;
+			if (decoder != null)
+				decoder.setMode(currentMode);
+		}
 	}
 
 	private void setMode(int id) {
@@ -818,13 +858,20 @@ public class MainActivity extends AppCompatActivity {
 		processPeakMeter();
 		if (showSpectrogram)
 			processSpectrogram();
-		boolean newLines = decoder.process(recordBuffer, channelSelect);
+
+		boolean faxMode = isWefaxMode(currentMode);
+		WefaxDecoder fax = faxMode ? activeWefaxDecoder() : null;
+		boolean newLines = faxMode
+				? fax.process(recordBuffer, channelSelect)
+				: decoder.process(recordBuffer, channelSelect);
+
 		if (!showSpectrogram)
 			processFreqPlot();
 		if (newLines) {
-			processScope();
+			if (!faxMode)
+				processScope();
 			processImage();
-			setStatus(decoder.currentMode.getName());
+			setStatus(faxMode ? fax.getStatus() : decoder.currentMode.getName());
 		}
 	}
 
@@ -1024,6 +1071,7 @@ public class MainActivity extends AppCompatActivity {
 				audioRecord.setRecordPositionUpdateListener(recordListener);
 				audioRecord.setPositionNotificationPeriod(frameCount);
 				if (rateChanged) {
+					wefaxDecoder = null;
 					decoder = new Decoder(scopeBuffer, imageBuffer, getString(R.string.raw_mode), recordRate);
 					decoder.setMode(currentMode);
 					stft = new ShortTimeFourierTransform(recordRate / binWidthHz, 3);
@@ -1127,6 +1175,7 @@ public class MainActivity extends AppCompatActivity {
 		// A mono file has no channels to select, stereo files are mixed down by default.
 		channelSelect = channels == 1 ? 0 : recordChannel == 0 ? 3 : recordChannel;
 		recordBuffer = new float[frameCount * channels];
+		wefaxDecoder = null;
 		decoder = new Decoder(scopeBuffer, imageBuffer, getString(R.string.raw_mode), rate);
 		decoder.setMode(currentMode);
 		stft = new ShortTimeFourierTransform(rate / binWidthHz, 3);
@@ -1153,8 +1202,8 @@ public class MainActivity extends AppCompatActivity {
 			return;
 		}
 		if (frames == 0) {
-			// Let the decoder complete the last image, as if reception continued.
-			if (decoder.finish(channelSelect)) {
+			// SSTV can flush a pending line at EOF; WEFAX uses its fixed-height raster.
+			if (!isWefaxMode(currentMode) && decoder.finish(channelSelect)) {
 				processScope();
 				processImage();
 			}
@@ -1192,6 +1241,7 @@ public class MainActivity extends AppCompatActivity {
 	}
 
 	private void stopAudioFile() {
+		wefaxDecoder = null;
 		closeAudioFile();
 		updateAudioSourceMenu();
 		initAudioRecord();
@@ -1382,6 +1432,7 @@ public class MainActivity extends AppCompatActivity {
 		if (audioSource == AUDIO_SOURCE_USB)
 			stopUsbAudioCapture();
 		audioSource = newAudioSource;
+		wefaxDecoder = null;
 		closeAudioFile();
 		if (playbackCapture) {
 			stopCapture();
@@ -1724,6 +1775,22 @@ public class MainActivity extends AppCompatActivity {
 		}
 		if (id == R.id.action_force_wraase_sc2_180) {
 			setMode(R.string.wraase_sc2_180);
+			return true;
+		}
+		if (id == R.id.action_force_wefax_ioc576_120) {
+			setMode(R.string.wefax_ioc576_120);
+			return true;
+		}
+		if (id == R.id.action_force_wefax_ioc576_60) {
+			setMode(R.string.wefax_ioc576_60);
+			return true;
+		}
+		if (id == R.id.action_force_wefax_ioc288_120) {
+			setMode(R.string.wefax_ioc288_120);
+			return true;
+		}
+		if (id == R.id.action_force_wefax_ioc288_60) {
+			setMode(R.string.wefax_ioc288_60);
 			return true;
 		}
 		if (id == R.id.action_set_record_rate_8000) {

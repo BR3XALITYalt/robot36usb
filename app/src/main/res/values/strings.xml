@@ -6,6 +6,11 @@
 	<string name="martin_modes" translatable="false">Martin</string>
 	<string name="scottie_modes" translatable="false">Scottie</string>
 	<string name="wraase_modes" translatable="false">Wraase</string>
+	<string name="wefax_modes" translatable="false">WEFAX</string>
+	<string name="wefax_ioc576_120" translatable="false">IOC 576 / 120 LPM</string>
+	<string name="wefax_ioc576_60" translatable="false">IOC 576 / 60 LPM</string>
+	<string name="wefax_ioc288_120" translatable="false">IOC 288 / 120 LPM</string>
+	<string name="wefax_ioc288_60" translatable="false">IOC 288 / 60 LPM</string>
 	<string name="robot36_color" translatable="false">Robot 36 Color</string>
 	<string name="robot72_color" translatable="false">Robot 72 Color</string>
 	<string name="pd50" translatable="false">PD 50</string>

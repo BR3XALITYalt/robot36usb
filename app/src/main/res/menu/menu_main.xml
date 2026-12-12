@@ -97,6 +97,24 @@
 								android:title="@string/wraase_sc2_180" />
 						</menu>
 					</item>
+					<item android:title="@string/wefax_modes">
+						<menu>
+						<group android:checkableBehavior="single">
+							<item
+								android:id="@+id/action_force_wefax_ioc576_120"
+								android:title="@string/wefax_ioc576_120" />
+							<item
+								android:id="@+id/action_force_wefax_ioc576_60"
+								android:title="@string/wefax_ioc576_60" />
+							<item
+								android:id="@+id/action_force_wefax_ioc288_120"
+								android:title="@string/wefax_ioc288_120" />
+							<item
+								android:id="@+id/action_force_wefax_ioc288_60"
+								android:title="@string/wefax_ioc288_60" />
+						</group>
+						</menu>
+					</item>
 					<item
 						android:id="@+id/action_force_raw_mode"
 						android:icon="@drawable/baseline_image_not_supported_24"
