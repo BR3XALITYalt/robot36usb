@@ -790,7 +790,7 @@ public class MainActivity extends AppCompatActivity {
 		int ioc = getWefaxIoc(currentMode);
 		int lpm = getWefaxLpm(currentMode);
 		if (wefaxDecoder == null || !wefaxDecoder.matches(sampleRate, ioc, lpm))
-			wefaxDecoder = new WefaxDecoder(imageBuffer, sampleRate, ioc, lpm);
+			wefaxDecoder = new WefaxDecoder(scopeBuffer, imageBuffer, sampleRate, ioc, lpm);
 		return wefaxDecoder;
 	}
 
@@ -868,8 +868,7 @@ public class MainActivity extends AppCompatActivity {
 		if (!showSpectrogram)
 			processFreqPlot();
 		if (newLines) {
-			if (!faxMode)
-				processScope();
+			processScope();
 			processImage();
 			setStatus(faxMode ? fax.getStatus() : decoder.currentMode.getName());
 		}

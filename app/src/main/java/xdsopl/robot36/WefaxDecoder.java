@@ -21,6 +21,7 @@ final class WefaxDecoder {
         DECODE_IMAGE
     }
 
+    private final PixelBuffer scopeBuffer;
     private final PixelBuffer imageBuffer;
     private final int sampleRate;
     private final int ioc;
@@ -46,16 +47,20 @@ final class WefaxDecoder {
     private float[] lineBuffer;
     private int lineFilled;
     private int imageLine;
+    private int previewHeight;
+    private int previewRowsWritten;
     private double whiteLevel = 1.0;
     private double blackLevel = -1.0;
     private String status;
 
-    WefaxDecoder(PixelBuffer imageBuffer, int sampleRate, int ioc, int lpm) {
+    WefaxDecoder(PixelBuffer scopeBuffer, PixelBuffer imageBuffer, int sampleRate, int ioc, int lpm) {
+        if (scopeBuffer == null) throw new IllegalArgumentException("Scope buffer is required.");
         if (imageBuffer == null) throw new IllegalArgumentException("Image buffer is required.");
         if (sampleRate < 8000) throw new IllegalArgumentException("WEFAX sample rate must be at least 8 kHz.");
         if (ioc != 576 && ioc != 288) throw new IllegalArgumentException("IOC must be 576 or 288.");
         if (lpm != 60 && lpm != 120) throw new IllegalArgumentException("Line rate must be 60 or 120 LPM.");
 
+        this.scopeBuffer = scopeBuffer;
         this.imageBuffer = imageBuffer;
         this.sampleRate = sampleRate;
         this.ioc = ioc;
@@ -230,6 +235,10 @@ final class WefaxDecoder {
         imageBuffer.width = width;
         imageBuffer.height = height;
         imageBuffer.pixels = new int[width * height];
+        previewHeight = Math.max(1, (int) Math.round(scopeBuffer.width * (double) height / width));
+        previewRowsWritten = 0;
+        Arrays.fill(scopeBuffer.pixels, 0xFF000000);
+        scopeBuffer.line = 0;
         Arrays.fill(imageBuffer.pixels, 0xFF000000);
         imageBuffer.line = 0;
         imageLine = 0;
@@ -274,6 +283,12 @@ final class WefaxDecoder {
 
         imageLine++;
         imageBuffer.line = imageLine;
+
+        int targetPreviewRows = (int) ((long) imageLine * previewHeight / height);
+        while (previewRowsWritten < targetPreviewRows) {
+            copyScopeLine(rowOffset);
+            previewRowsWritten++;
+        }
         lineFilled = 0;
         if (imageLine >= height) {
             imageBuffer.line = height;
@@ -282,6 +297,22 @@ final class WefaxDecoder {
             return;
         }
         status = modeName() + " - line " + imageLine + " / " + height;
+    }
+
+    private void copyScopeLine(int imageRowOffset) {
+        int stride = scopeBuffer.width;
+        int row = scopeBuffer.line;
+        int offset = row * stride;
+        for (int x = 0; x < stride; ++x) {
+            int sourceX = (int) ((long) x * width / stride);
+            sourceX = Math.min(width - 1, sourceX);
+            scopeBuffer.pixels[offset + x] = imageBuffer.pixels[imageRowOffset + sourceX];
+        }
+        int mirror = row + scopeBuffer.height / 2;
+        if (mirror < scopeBuffer.height) {
+            System.arraycopy(scopeBuffer.pixels, offset, scopeBuffer.pixels, mirror * stride, stride);
+        }
+        scopeBuffer.line = (row + 1) % (scopeBuffer.height / 2);
     }
 
     private void resetSearch() {
