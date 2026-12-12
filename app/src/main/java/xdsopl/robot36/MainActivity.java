@@ -19,6 +19,9 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.AudioFormat;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
@@ -80,6 +83,8 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
+	private static final int AUDIO_SOURCE_USB = 1000;
+
 	private Bitmap scopeBitmap;
 	private PixelBuffer scopeBuffer;
 	private ImageView scopeView;
@@ -94,6 +99,9 @@ public class MainActivity extends AppCompatActivity {
 	private short[] shortBuffer;
 	private float[] recordBuffer;
 	private AudioRecord audioRecord;
+	private AudioManager audioManager;
+	private int usbDeviceId = -1;
+	private int activeUsbDeviceId = -1;
 	private AudioTrack audioTrack;
 	private PcmFileReader fileReader;
 	private MediaProjection projection;
@@ -118,6 +126,72 @@ public class MainActivity extends AppCompatActivity {
 	private long fileFramesQueued;
 	private boolean turboRequested;
 	private final Handler handler = new Handler(Looper.getMainLooper());
+	private final AudioDeviceCallback audioDeviceCallback = new AudioDeviceCallback() {
+		@Override public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) { refreshUsbAudioRoute(); }
+		@Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) { refreshUsbAudioRoute(); }
+	};
+
+	private void refreshUsbAudioRoute() {
+		if (audioSource == AUDIO_SOURCE_USB && fileReader == null) {
+			activeUsbDeviceId = -1;
+			initAudioRecord();
+		}
+	}
+
+	private List<AudioDeviceInfo> getUsbInputDevices() {
+		List<AudioDeviceInfo> devices = new ArrayList<>();
+		if (audioManager == null)
+			return devices;
+		for (AudioDeviceInfo device : audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+			int type = device.getType();
+			if (type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+					type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+					type == AudioDeviceInfo.TYPE_USB_ACCESSORY)
+				devices.add(device);
+		}
+		return devices;
+	}
+
+	private AudioDeviceInfo findUsbInputDevice() {
+		List<AudioDeviceInfo> devices = getUsbInputDevices();
+		for (AudioDeviceInfo device : devices)
+			if (device.getId() == usbDeviceId)
+				return device;
+		if (!devices.isEmpty()) {
+			usbDeviceId = devices.get(0).getId();
+			return devices.get(0);
+		}
+		return null;
+	}
+
+	private void selectUsbAudioInput() {
+		List<AudioDeviceInfo> devices = getUsbInputDevices();
+		if (devices.isEmpty()) {
+			showToast(R.string.usb_audio_not_found);
+			return;
+		}
+		CharSequence[] names = new CharSequence[devices.size()];
+		for (int i = 0; i < devices.size(); ++i) {
+			CharSequence product = devices.get(i).getProductName();
+			names[i] = product == null || product.length() == 0
+					? getString(R.string.usb_audio_device, devices.get(i).getId())
+					: product;
+		}
+		new AlertDialog.Builder(this)
+				.setTitle(R.string.usb_audio_select)
+				.setItems(names, (dialog, which) -> {
+					usbDeviceId = devices.get(which).getId();
+					if (audioSource == AUDIO_SOURCE_USB) {
+						activeUsbDeviceId = -1;
+						initAudioRecord();
+						updateAudioSourceMenu();
+					} else {
+						setAudioSource(AUDIO_SOURCE_USB);
+					}
+				})
+				.setNegativeButton(R.string.close, null)
+				.show();
+	}
 	private final ExecutorService storeExecutor = Executors.newSingleThreadExecutor();
 	private final int binWidthHz = 10;
 	private final int[] freqMarkers = { 1100, 1300, 1500, 2300 };
@@ -331,11 +405,22 @@ public class MainActivity extends AppCompatActivity {
 		// Audio settings take effect once the audio file has ended.
 		if (fileReader != null)
 			return;
+		AudioDeviceInfo usbDevice = audioSource == AUDIO_SOURCE_USB ? findUsbInputDevice() : null;
+		if (audioSource == AUDIO_SOURCE_USB && usbDevice == null) {
+			if (audioRecord != null)
+				releaseAudioRecord();
+			activeUsbDeviceId = -1;
+			setStatus(R.string.usb_audio_not_found);
+			return;
+		}
+		int effectiveAudioSource = audioSource == AUDIO_SOURCE_USB ? MediaRecorder.AudioSource.MIC : audioSource;
 		boolean rateChanged = true;
 		if (audioRecord != null) {
 			rateChanged = audioRecord.getSampleRate() != recordRate;
 			boolean channelChanged = audioRecord.getChannelCount() != (recordChannel == 0 ? 1 : 2);
-			boolean sourceChanged = audioRecord.getAudioSource() != audioSource || recordCapturing != playbackCapture;
+			boolean sourceChanged = audioRecord.getAudioSource() != effectiveAudioSource ||
+					recordCapturing != playbackCapture ||
+					(activeUsbDeviceId != (usbDevice == null ? -1 : usbDevice.getId()));
 			boolean formatChanged = audioRecord.getAudioFormat() != audioFormat;
 			if (!rateChanged && !channelChanged && !sourceChanged && !formatChanged)
 				return;
@@ -357,10 +442,19 @@ public class MainActivity extends AppCompatActivity {
 		channelSelect = recordChannel;
 		shortBuffer = audioFormat == AudioFormat.ENCODING_PCM_FLOAT ? null : new short[bufferCount];
 		try {
-			if (playbackCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+			if (playbackCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 				audioRecord = createCaptureRecord(channelConfig, bufferSize);
-			else
-				audioRecord = new AudioRecord(audioSource, recordRate, channelConfig, audioFormat, bufferSize);
+			} else {
+				audioRecord = new AudioRecord(effectiveAudioSource, recordRate, channelConfig, audioFormat, bufferSize);
+				if (usbDevice != null && !audioRecord.setPreferredDevice(usbDevice)) {
+					audioRecord.release();
+					audioRecord = null;
+					activeUsbDeviceId = -1;
+					setStatus(R.string.usb_audio_route_failed);
+					return;
+				}
+				activeUsbDeviceId = usbDevice == null ? -1 : usbDevice.getId();
+			}
 			recordCapturing = playbackCapture;
 			if (audioRecord.getState() == AudioRecord.STATE_INITIALIZED) {
 				audioRecord.setRecordPositionUpdateListener(recordListener);
@@ -785,6 +879,9 @@ public class MainActivity extends AppCompatActivity {
 			case MediaRecorder.AudioSource.UNPROCESSED:
 				menu.findItem(R.id.action_set_source_unprocessed).setChecked(true);
 				break;
+			case AUDIO_SOURCE_USB:
+				menu.findItem(R.id.action_set_source_usb_audio).setChecked(true);
+				break;
 		}
 	}
 
@@ -810,6 +907,7 @@ public class MainActivity extends AppCompatActivity {
 		state.putInt("recordRate", recordRate);
 		state.putInt("recordChannel", recordChannel);
 		state.putInt("audioSource", audioSource);
+		state.putInt("usbDeviceId", usbDeviceId);
 		state.putInt("audioFormat", audioFormat);
 		state.putBoolean("autoSave", autoSave);
 		state.putBoolean("showSpectrogram", showSpectrogram);
@@ -824,6 +922,7 @@ public class MainActivity extends AppCompatActivity {
 		edit.putInt("recordRate", recordRate);
 		edit.putInt("recordChannel", recordChannel);
 		edit.putInt("audioSource", audioSource);
+		edit.putInt("usbDeviceId", usbDeviceId);
 		edit.putInt("audioFormat", audioFormat);
 		edit.putBoolean("autoSave", autoSave);
 		edit.putBoolean("showSpectrogram", showSpectrogram);
@@ -846,6 +945,7 @@ public class MainActivity extends AppCompatActivity {
 			recordRate = pref.getInt("recordRate", defaultSampleRate);
 			recordChannel = pref.getInt("recordChannel", defaultChannelSelect);
 			audioSource = pref.getInt("audioSource", defaultAudioSource);
+			usbDeviceId = pref.getInt("usbDeviceId", -1);
 			audioFormat = pref.getInt("audioFormat", defaultAudioFormat);
 			autoSave = pref.getBoolean("autoSave", defaultAutoSave);
 			showSpectrogram = pref.getBoolean("showSpectrogram", defaultShowSpectrogram);
@@ -855,12 +955,16 @@ public class MainActivity extends AppCompatActivity {
 			recordRate = state.getInt("recordRate", defaultSampleRate);
 			recordChannel = state.getInt("recordChannel", defaultChannelSelect);
 			audioSource = state.getInt("audioSource", defaultAudioSource);
+			usbDeviceId = state.getInt("usbDeviceId", -1);
 			audioFormat = state.getInt("audioFormat", defaultAudioFormat);
 			autoSave = state.getBoolean("autoSave", defaultAutoSave);
 			showSpectrogram = state.getBoolean("showSpectrogram", defaultShowSpectrogram);
 			language = state.getString("language", defaultLanguage);
 		}
 		super.onCreate(state);
+		audioManager = getSystemService(AudioManager.class);
+		if (audioManager != null)
+			audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler);
 		setLanguage(language);
 		Configuration config = getResources().getConfiguration();
 		EdgeToEdge.enable(this);
@@ -903,6 +1007,7 @@ public class MainActivity extends AppCompatActivity {
 		getMenuInflater().inflate(R.menu.menu_main, menu);
 		this.menu = menu;
 		menu.findItem(R.id.action_set_source_playback_capture).setVisible(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
+		menu.findItem(R.id.action_set_source_usb_audio).setVisible(Build.VERSION.SDK_INT >= Build.VERSION_CODES.M);
 		updateRecordRateMenu();
 		updateRecordChannelMenu();
 		updateAudioSourceMenu();
@@ -1049,6 +1154,10 @@ public class MainActivity extends AppCompatActivity {
 		}
 		if (id == R.id.action_set_source_unprocessed) {
 			setAudioSource(MediaRecorder.AudioSource.UNPROCESSED);
+			return true;
+		}
+		if (id == R.id.action_set_source_usb_audio) {
+			selectUsbAudioInput();
 			return true;
 		}
 		if (id == R.id.action_set_source_playback_capture) {
@@ -1337,6 +1446,8 @@ public class MainActivity extends AppCompatActivity {
 		if (captureConnection != null)
 			unbindService(captureConnection);
 		captureConnection = null;
+		if (audioManager != null)
+			audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
 		storeExecutor.shutdown();
 		super.onDestroy();
 	}
