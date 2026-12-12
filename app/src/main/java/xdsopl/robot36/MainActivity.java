@@ -138,22 +138,36 @@ public class MainActivity extends AppCompatActivity {
 		}
 	}
 
-	private List<AudioDeviceInfo> getUsbInputDevices() {
+	private List<AudioDeviceInfo> getAllInputDevices() {
 		List<AudioDeviceInfo> devices = new ArrayList<>();
 		if (audioManager == null)
 			return devices;
-		for (AudioDeviceInfo device : audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
-			int type = device.getType();
-			if (type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-					type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-					type == AudioDeviceInfo.TYPE_USB_ACCESSORY)
+		for (AudioDeviceInfo device : audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS))
+			if (device.isSource())
 				devices.add(device);
-		}
 		return devices;
 	}
 
+	private List<AudioDeviceInfo> getExternalInputDevices() {
+		List<AudioDeviceInfo> devices = new ArrayList<>();
+		for (AudioDeviceInfo device : getAllInputDevices())
+			// USB capture adapters are not always classified as USB by the Android audio HAL.
+			if (device.getType() != AudioDeviceInfo.TYPE_BUILTIN_MIC)
+				devices.add(device);
+		return devices;
+	}
+
+	private String describeInputDevice(AudioDeviceInfo device) {
+		CharSequence product = device.getProductName();
+		String name = product == null || product.length() == 0
+				? getString(R.string.usb_audio_generic_device)
+				: product.toString();
+		String type = AudioDeviceInfo.convertDeviceTypeToString(device.getType());
+		return getString(R.string.usb_audio_device, name, type, device.getId());
+	}
+
 	private AudioDeviceInfo findUsbInputDevice() {
-		List<AudioDeviceInfo> devices = getUsbInputDevices();
+		List<AudioDeviceInfo> devices = getExternalInputDevices();
 		for (AudioDeviceInfo device : devices)
 			if (device.getId() == usbDeviceId)
 				return device;
@@ -164,19 +178,31 @@ public class MainActivity extends AppCompatActivity {
 		return null;
 	}
 
+	private void showUsbInputDiagnostics() {
+		List<AudioDeviceInfo> inputs = getAllInputDevices();
+		StringBuilder details = new StringBuilder(getString(R.string.usb_audio_not_found_details));
+		if (inputs.isEmpty()) {
+			details.append("\\n").append(getString(R.string.usb_audio_no_inputs_reported));
+		} else {
+			for (AudioDeviceInfo device : inputs)
+				details.append("\\n\\n").append(describeInputDevice(device));
+		}
+		new AlertDialog.Builder(this)
+				.setTitle(R.string.usb_audio_not_found)
+				.setMessage(details.toString())
+				.setPositiveButton(R.string.close, null)
+				.show();
+	}
+
 	private void selectUsbAudioInput() {
-		List<AudioDeviceInfo> devices = getUsbInputDevices();
+		List<AudioDeviceInfo> devices = getExternalInputDevices();
 		if (devices.isEmpty()) {
-			showToast(R.string.usb_audio_not_found);
+			showUsbInputDiagnostics();
 			return;
 		}
 		CharSequence[] names = new CharSequence[devices.size()];
-		for (int i = 0; i < devices.size(); ++i) {
-			CharSequence product = devices.get(i).getProductName();
-			names[i] = product == null || product.length() == 0
-					? getString(R.string.usb_audio_device, devices.get(i).getId())
-					: product;
-		}
+		for (int i = 0; i < devices.size(); ++i)
+			names[i] = describeInputDevice(devices.get(i));
 		new AlertDialog.Builder(this)
 				.setTitle(R.string.usb_audio_select)
 				.setItems(names, (dialog, which) -> {
