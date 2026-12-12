@@ -157,12 +157,40 @@ public class MainActivity extends AppCompatActivity {
 		return devices;
 	}
 
+	private String getInputDeviceTypeName(int type) {
+		switch (type) {
+			case AudioDeviceInfo.TYPE_BUILTIN_MIC:
+				return "Built-in microphone";
+			case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+				return "Wired headset";
+			case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+				return "Wired headphones";
+			case AudioDeviceInfo.TYPE_LINE_ANALOG:
+				return "Analog line-in";
+			case AudioDeviceInfo.TYPE_LINE_DIGITAL:
+				return "Digital line-in";
+			case AudioDeviceInfo.TYPE_USB_DEVICE:
+				return "USB audio device";
+			case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+				return "USB audio accessory";
+			case AudioDeviceInfo.TYPE_USB_HEADSET:
+				return "USB headset";
+			case AudioDeviceInfo.TYPE_AUX_LINE:
+				return "Auxiliary line-in";
+			case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+			case AudioDeviceInfo.TYPE_BLE_HEADSET:
+				return "Bluetooth audio input";
+			default:
+				return "Audio device type " + type;
+		}
+	}
+
 	private String describeInputDevice(AudioDeviceInfo device) {
 		CharSequence product = device.getProductName();
 		String name = product == null || product.length() == 0
 				? getString(R.string.usb_audio_generic_device)
 				: product.toString();
-		String type = AudioDeviceInfo.convertDeviceTypeToString(device.getType());
+		String type = getInputDeviceTypeName(device.getType());
 		return getString(R.string.usb_audio_device, name, type, device.getId());
 	}
 
