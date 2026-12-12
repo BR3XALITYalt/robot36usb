@@ -9,7 +9,11 @@ Choose where the audio comes from under Audio Settings → Audio Source:
 * **Playback Capture:** audio played by other apps.
 * **Audio File** and **Audio File (Turbo):** a recording.
 
-### Playback Capture
+### USB Audio Input
+
+Connect a USB audio interface or USB capture adapter using a USB-C OTG adapter, then choose **Audio Settings → Audio Source → USB Audio**. Robot36 lists available USB input devices and routes its live audio recorder to the selected device. If the device is unplugged, decoding pauses until a USB audio input is available again.
+
+## Playback Capture
 
 On Android 10 or later, Playback Capture decodes audio played by other apps, for example a web SDR in a browser. Android asks for permission every time, and some apps do not allow their audio to be captured. The sample rate, channel and format settings apply as for the microphone.
 
