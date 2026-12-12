@@ -83,7 +83,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
-	private static final int AUDIO_SOURCE_USB = 1000;
+	private static final int AUDIO_SOURCE_USB = -1;
 
 	private Bitmap scopeBitmap;
 	private PixelBuffer scopeBuffer;
