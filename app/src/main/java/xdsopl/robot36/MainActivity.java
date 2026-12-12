@@ -165,6 +165,10 @@ public class MainActivity extends AppCompatActivity {
 	private int usbDeviceId = -1;
 	private int activeUsbDeviceId = -1;
 	private AudioTrack audioTrack;
+	private AudioTrack monitorTrack;
+	private boolean monitorEnabled;
+	private int monitorSampleRate = -1;
+	private int monitorChannels = -1;
 	private PcmFileReader fileReader;
 	private MediaProjection projection;
 	private ServiceConnection captureConnection;
@@ -460,6 +464,7 @@ public class MainActivity extends AppCompatActivity {
 	private void startUsbAudioCapture(UsbDevice device) {
 		stopUsbAudioCapture();
 		closeAudioFile();
+		closeMonitorTrack();
 		if (playbackCapture)
 			stopCapture();
 		if (audioRecord != null)
@@ -854,7 +859,60 @@ public class MainActivity extends AppCompatActivity {
 		}
 	};
 
+
+	private void setMonitorEnabled(boolean enabled) {
+		monitorEnabled = enabled;
+		if (!enabled) closeMonitorTrack();
+		else ensureMonitorTrack();
+		if (menu != null) menu.findItem(R.id.action_toggle_monitor).setChecked(enabled);
+	}
+
+	private void ensureMonitorTrack() {
+		if (!monitorEnabled || fileReader != null || recordBuffer == null) return;
+		int channels = channelSelect > 0 ? 2 : 1;
+		if (monitorTrack != null && monitorSampleRate == recordRate && monitorChannels == channels) return;
+		closeMonitorTrack();
+		int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
+		int minimum = AudioTrack.getMinBufferSize(recordRate, mask, AudioFormat.ENCODING_PCM_FLOAT);
+		if (minimum <= 0) return;
+		try {
+			monitorTrack = new AudioTrack.Builder()
+					.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+							.setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+					.setAudioFormat(new AudioFormat.Builder().setSampleRate(recordRate).setChannelMask(mask)
+							.setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+					.setTransferMode(AudioTrack.MODE_STREAM)
+					.setBufferSizeInBytes(Math.max(minimum * 4, recordRate * channels / 5 * 4))
+					.build();
+			if (monitorTrack.getState() != AudioTrack.STATE_INITIALIZED) { closeMonitorTrack(); return; }
+			monitorSampleRate = recordRate;
+			monitorChannels = channels;
+			monitorTrack.play();
+		} catch (IllegalArgumentException | UnsupportedOperationException e) {
+			closeMonitorTrack();
+			setStatus("Audio monitor could not be initialized");
+		}
+	}
+
+	private void writeMonitorAudio() {
+		if (!monitorEnabled || fileReader != null || recordBuffer == null) return;
+		ensureMonitorTrack();
+		if (monitorTrack != null)
+			monitorTrack.write(recordBuffer, 0, recordBuffer.length, AudioTrack.WRITE_NON_BLOCKING);
+	}
+
+	private void closeMonitorTrack() {
+		if (monitorTrack != null) {
+			try { monitorTrack.pause(); monitorTrack.flush(); monitorTrack.release(); }
+			catch (RuntimeException ignored) { }
+			monitorTrack = null;
+		}
+		monitorSampleRate = -1;
+		monitorChannels = -1;
+	}
+
 	private void processAudio() {
+		writeMonitorAudio();
 		processPeakMeter();
 		if (showSpectrogram)
 			processSpectrogram();
@@ -1877,6 +1935,10 @@ public class MainActivity extends AppCompatActivity {
 			setAudioFormat(AudioFormat.ENCODING_PCM_16BIT);
 			return true;
 		}
+		if (id == R.id.action_toggle_monitor) {
+			setMonitorEnabled(!monitorEnabled);
+			return true;
+		}
 		if (id == R.id.action_show_spectrogram) {
 			setShowSpectrogram(true);
 			return true;
@@ -2134,6 +2196,8 @@ public class MainActivity extends AppCompatActivity {
 		}
 		if (audioTrack != null)
 			audioTrack.play();
+		if (monitorEnabled)
+			ensureMonitorTrack();
 		super.onResume();
 	}
 
@@ -2156,6 +2220,8 @@ public class MainActivity extends AppCompatActivity {
 			stopListening();
 		if (audioTrack != null)
 			audioTrack.pause();
+		if (monitorTrack != null)
+			monitorTrack.pause();
 		storeSettings();
 		super.onPause();
 	}
