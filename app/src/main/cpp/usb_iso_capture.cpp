@@ -164,8 +164,6 @@ Java_xdsopl_robot36_UsbIsoCapture_nativeOpen(
         urb->usercontext = reinterpret_cast<void*>(static_cast<intptr_t>(slotIndex));
 
         for (int packet = 0; packet < packetsPerUrb; ++packet) {
-            urb->iso_frame_desc[packet].offset =
-                    static_cast<unsigned int>(packet * maxPacketSize);
             urb->iso_frame_desc[packet].length =
                     static_cast<unsigned int>(maxPacketSize);
         }
@@ -227,7 +225,10 @@ Java_xdsopl_robot36_UsbIsoCapture_nativeRead(
             const usbdevfs_iso_packet_desc& frame = completed->iso_frame_desc[packet];
             if (frame.status != 0 || frame.actual_length == 0) continue;
 
-            const unsigned int offset = frame.offset;
+            // usbdevfs_iso_packet_desc has no offset field. The kernel lays each
+            // packet into a fixed-size slot in the URB buffer.
+            const unsigned int offset = static_cast<unsigned int>(
+                    packet * stream->maxPacketSize);
             const unsigned int length = frame.actual_length;
             const unsigned int bufferLength = static_cast<unsigned int>(
                     stream->maxPacketSize * stream->packetsPerUrb);
