@@ -28,7 +28,10 @@ final class WefaxDecoder {
     private final int lpm;
     private final int width;
     private final int height;
-    private final int lineSamples;
+    private int lineSamples;
+    private final int nominalLineSamples;
+    private double adaptiveLineSamples;
+    private long lastFaxSyncSample = -1;
     private final int aptFrequency;
     private final Demodulator demodulator;
 
@@ -68,6 +71,8 @@ final class WefaxDecoder {
         this.width = ioc == 576 ? 1812 : 908;
         this.height = ioc == 576 ? 1400 : 700;
         this.lineSamples = Math.max(1, (int) Math.round(sampleRate * 60.0 / lpm));
+        this.nominalLineSamples = this.lineSamples;
+        this.adaptiveLineSamples = this.lineSamples;
         this.aptFrequency = ioc == 576 ? 300 : 675;
         this.demodulator = new Demodulator(sampleRate);
         this.aptWindow = new float[Math.max(128, sampleRate * APT_WINDOW_MILLIS / 1000)];
@@ -99,7 +104,18 @@ final class WefaxDecoder {
     boolean process(float[] audio, int channelSelect) {
         if (audio == null || audio.length == 0) return false;
 
-        demodulator.process(audio, channelSelect);
+        long blockStartSample = sampleCounter;
+        boolean syncDetected = demodulator.process(audio, channelSelect);
+        if (state == State.DECODE_IMAGE && syncDetected &&
+                demodulator.syncPulseWidth == Demodulator.SyncPulseWidth.FiveMilliSeconds) {
+            long syncSample = blockStartSample + demodulator.syncPulseOffset;
+            if (lastFaxSyncSample >= 0) {
+                long interval = syncSample - lastFaxSyncSample;
+                if (interval >= nominalLineSamples * 0.90 && interval <= nominalLineSamples * 1.10)
+                    adaptiveLineSamples = adaptiveLineSamples * 0.80 + interval * 0.20;
+            }
+            lastFaxSyncSample = syncSample;
+        }
         int channels = channelSelect > 0 ? 2 : 1;
         int frames = audio.length / channels;
         boolean changed = false;
@@ -290,6 +306,13 @@ final class WefaxDecoder {
             previewRowsWritten++;
         }
         lineFilled = 0;
+        if (imageLine < height) {
+            int adjustedLineSamples = Math.max(1, (int) Math.round(adaptiveLineSamples));
+            if (adjustedLineSamples != lineSamples) {
+                lineSamples = adjustedLineSamples;
+                lineBuffer = new float[lineSamples];
+            }
+        }
         if (imageLine >= height) {
             imageBuffer.line = height;
             status = modeName() + " - image complete (" + width + " x " + height + ")";
@@ -323,5 +346,9 @@ final class WefaxDecoder {
         phasingSamples = null;
         phasingWritten = 0;
         lineFilled = 0;
+        lastFaxSyncSample = -1;
+        adaptiveLineSamples = nominalLineSamples;
+        lineSamples = nominalLineSamples;
+        lineBuffer = new float[lineSamples];
     }
 }
