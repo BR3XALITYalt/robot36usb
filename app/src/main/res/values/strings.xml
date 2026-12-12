@@ -94,6 +94,7 @@
 	<string name="source_audio_file">Audio File</string>
 	<string name="source_audio_file_turbo">Audio File (Turbo)</string>
 	<string name="audio_format">Audio Format</string>
+	<string name="audio_monitor">Monitor received audio</string>
 	<string name="fixed_point">Fixed Point</string>
 	<string name="floating_point">Floating Point</string>
 	<string name="audio_init_failed">Audio init failed</string>
