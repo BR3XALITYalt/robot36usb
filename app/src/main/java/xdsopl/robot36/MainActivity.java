@@ -739,7 +739,12 @@ public class MainActivity extends AppCompatActivity {
 			// while holding its lock, so stopping it can block for many seconds.
 			new Thread(record::release, "ReleaseCaptureRecord").start();
 		} else {
-			record.stop();
+			try {
+				if (record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING)
+					record.stop();
+			} catch (IllegalStateException ignored) {
+				// The input device may have disconnected while the recorder was active.
+			}
 			record.release();
 		}
 	}
@@ -963,8 +968,6 @@ public class MainActivity extends AppCompatActivity {
 		}
 		super.onCreate(state);
 		audioManager = getSystemService(AudioManager.class);
-		if (audioManager != null)
-			audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler);
 		setLanguage(language);
 		Configuration config = getResources().getConfiguration();
 		EdgeToEdge.enable(this);
@@ -981,6 +984,8 @@ public class MainActivity extends AppCompatActivity {
 		createScope(config);
 		createWaterfallPlot(config);
 		createPeakMeter();
+		if (audioManager != null)
+			audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler);
 		List<String> permissions = new ArrayList<>();
 		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
 			permissions.add(Manifest.permission.RECORD_AUDIO);
