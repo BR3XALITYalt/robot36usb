@@ -210,6 +210,10 @@
 					<item
 						android:id="@+id/action_probe_usb_audio"
 						android:title="@string/usb_host_probe" />
+					<item
+						android:id="@+id/action_toggle_monitor"
+						android:title="@string/audio_monitor"
+						android:checkable="true" />
 					<item android:title="@string/audio_format">
 						<menu>
 							<group android:checkableBehavior="single">
