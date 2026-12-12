@@ -210,10 +210,10 @@ public class MainActivity extends AppCompatActivity {
 		List<AudioDeviceInfo> inputs = getAllInputDevices();
 		StringBuilder details = new StringBuilder(getString(R.string.usb_audio_not_found_details));
 		if (inputs.isEmpty()) {
-			details.append("\\n").append(getString(R.string.usb_audio_no_inputs_reported));
+			details.append('\n').append(getString(R.string.usb_audio_no_inputs_reported));
 		} else {
 			for (AudioDeviceInfo device : inputs)
-				details.append("\\n\\n").append(describeInputDevice(device));
+				details.append('\n').append('\n').append(describeInputDevice(device));
 		}
 		new AlertDialog.Builder(this)
 				.setTitle(R.string.usb_audio_not_found)
