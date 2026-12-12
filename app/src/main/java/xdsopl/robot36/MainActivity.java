@@ -30,18 +30,6 @@ import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import android.media.AudioAttributes;
-import android.content.ComponentName;
-import android.content.ContentResolver;
-import android.content.ContentValues;
-import android.content.Context;
-import android.content.Intent;
-import android.content.ServiceConnection;
-import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
-import android.content.res.Configuration;
-import android.graphics.Bitmap;
-import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -397,44 +385,44 @@ public class MainActivity extends AppCompatActivity {
 	private void showUsbHostDeviceReport(UsbDevice device) {
 		UsbDeviceConnection connection = null;
 		StringBuilder report = new StringBuilder();
-		report.append(describeUsbHostDevice(device)).append('\\n');
+		report.append(describeUsbHostDevice(device)).append('\n');
 		report.append(String.format(Locale.US,
-				"USB class %02X, subclass %02X, protocol %02X\\n",
+				"USB class %02X, subclass %02X, protocol %02X\n",
 				device.getDeviceClass(), device.getDeviceSubclass(), device.getDeviceProtocol()));
-		report.append("Device name: ").append(device.getDeviceName()).append('\\n');
+		report.append("Device name: ").append(device.getDeviceName()).append('\n');
 		try {
 			CharSequence manufacturer = device.getManufacturerName();
-			if (manufacturer != null) report.append("Manufacturer: ").append(manufacturer).append('\\n');
+			if (manufacturer != null) report.append("Manufacturer: ").append(manufacturer).append('\n');
 		} catch (SecurityException ignored) {
 		}
 		try {
 			connection = usbManager.openDevice(device);
 			if (connection == null) {
-				report.append("\\nCould not open the USB device.");
+				report.append("\nCould not open the USB device.");
 			} else {
 				try {
 					String serial = connection.getSerial();
 					if (serial != null && !serial.isEmpty())
-						report.append("Serial: ").append(serial).append('\\n');
+						report.append("Serial: ").append(serial).append('\n');
 				} catch (Exception ignored) {
 				}
 			}
 		} catch (Exception e) {
-			report.append("\\nOpen error: ").append(e.getClass().getSimpleName())
+			report.append("\nOpen error: ").append(e.getClass().getSimpleName())
 					.append(": ").append(e.getMessage());
 		}
 
 		for (int i = 0; i < device.getInterfaceCount(); ++i) {
 			UsbInterface usbInterface = device.getInterface(i);
 			report.append(String.format(Locale.US,
-					"\\nInterface %d: id=%d alt=%d class=%02X subclass=%02X protocol=%02X\\n",
+					"\nInterface %d: id=%d alt=%d class=%02X subclass=%02X protocol=%02X\n",
 					i, usbInterface.getId(), usbInterface.getAlternateSetting(),
 					usbInterface.getInterfaceClass(), usbInterface.getInterfaceSubclass(),
 					usbInterface.getInterfaceProtocol()));
 			for (int j = 0; j < usbInterface.getEndpointCount(); ++j) {
 				UsbEndpoint endpoint = usbInterface.getEndpoint(j);
 				report.append(String.format(Locale.US,
-						"  EP %02X %s %s maxPacket=%d interval=%d\\n",
+						"  EP %02X %s %s maxPacket=%d interval=%d\n",
 						endpoint.getAddress(),
 					endpoint.getDirection() == UsbConstants.USB_DIR_IN ? "IN" : "OUT",
 						usbEndpointTypeName(endpoint.getType()),
@@ -447,24 +435,24 @@ public class MainActivity extends AppCompatActivity {
 			try {
 				descriptors = connection.getRawDescriptors();
 			} catch (Exception e) {
-				report.append("\\nDescriptor read error: ").append(e.getMessage());
+				report.append("\nDescriptor read error: ").append(e.getMessage());
 			}
 			if (descriptors != null) {
-				report.append("\\nRaw descriptors (").append(descriptors.length).append(" bytes):\\n");
+				report.append("\nRaw descriptors (").append(descriptors.length).append(" bytes):\n");
 				int limit = Math.min(descriptors.length, 1024);
 				for (int offset = 0; offset < limit; offset += 16) {
 					report.append(String.format(Locale.US, "%04X: ", offset));
 					int end = Math.min(offset + 16, limit);
 					for (int k = offset; k < end; ++k)
 						report.append(String.format(Locale.US, "%02X ", descriptors[k] & 0xFF));
-					report.append('\\n');
+					report.append('\n');
 				}
 				if (descriptors.length > limit)
-					report.append("... truncated ...\\n");
+					report.append("... truncated ...\n");
 			}
 			connection.close();
 		}
-		report.append("\\nThis is a descriptor probe only. Direct USB audio streaming is not enabled in this build.");
+		report.append("\nThis is a descriptor probe only. Direct USB audio streaming is not enabled in this build.");
 		showUsbHostReport(getString(R.string.usb_host_report_title), report.toString());
 	}
 
