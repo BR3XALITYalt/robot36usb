@@ -148,11 +148,29 @@ public class MainActivity extends AppCompatActivity {
 		return devices;
 	}
 
+	private boolean isExternalInputType(int type) {
+		switch (type) {
+			case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+			case AudioDeviceInfo.TYPE_LINE_ANALOG:
+			case AudioDeviceInfo.TYPE_LINE_DIGITAL:
+			case AudioDeviceInfo.TYPE_USB_DEVICE:
+			case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+			case AudioDeviceInfo.TYPE_USB_HEADSET:
+			case AudioDeviceInfo.TYPE_AUX_LINE:
+			case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+			case AudioDeviceInfo.TYPE_BLE_HEADSET:
+			case AudioDeviceInfo.TYPE_BUS:
+				return true;
+			default:
+				// Exclude built-in, telephony, and framework-created virtual inputs.
+				return false;
+		}
+	}
+
 	private List<AudioDeviceInfo> getExternalInputDevices() {
 		List<AudioDeviceInfo> devices = new ArrayList<>();
 		for (AudioDeviceInfo device : getAllInputDevices())
-			// USB capture adapters are not always classified as USB by the Android audio HAL.
-			if (device.getType() != AudioDeviceInfo.TYPE_BUILTIN_MIC)
+			if (isExternalInputType(device.getType()))
 				devices.add(device);
 		return devices;
 	}
@@ -180,6 +198,10 @@ public class MainActivity extends AppCompatActivity {
 			case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
 			case AudioDeviceInfo.TYPE_BLE_HEADSET:
 				return "Bluetooth audio input";
+			case AudioDeviceInfo.TYPE_TELEPHONY:
+				return "Telephony audio";
+			case AudioDeviceInfo.TYPE_REMOTE_SUBMIX:
+				return "System audio mix";
 			default:
 				return "Audio device type " + type;
 		}
@@ -770,18 +792,33 @@ public class MainActivity extends AppCompatActivity {
 	}
 
 	private void startListening() {
-		if (audioRecord != null) {
-			audioRecord.startRecording();
-			if (audioRecord.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+		AudioRecord record = audioRecord;
+		if (record == null)
+			return;
+		try {
+			// initAudioRecord() can start capture before onResume() runs.
+			// Do not start the same AudioRecord twice during that lifecycle transition.
+			if (record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING)
+				return;
+			record.startRecording();
+			if (record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
 				int mode = recordCapturing ? AudioRecord.READ_NON_BLOCKING : AudioRecord.READ_BLOCKING;
 				if (shortBuffer == null)
-					audioRecord.read(recordBuffer, 0, recordBuffer.length, mode);
+					record.read(recordBuffer, 0, recordBuffer.length, mode);
 				else
-					audioRecord.read(shortBuffer, 0, recordBuffer.length, mode);
+					record.read(shortBuffer, 0, recordBuffer.length, mode);
 				setStatus(R.string.listening);
 			} else {
-				setStatus(R.string.audio_recording_error);
+				AudioDeviceInfo routedDevice = record.getRoutedDevice();
+				StringBuilder details = new StringBuilder(getString(R.string.audio_recording_error));
+				details.append(" (AudioRecord state ").append(record.getState())
+						.append(", recording state ").append(record.getRecordingState());
+				if (routedDevice != null)
+					details.append(", routed to ").append(describeInputDevice(routedDevice));
+				setStatus(details.append(')').toString());
 			}
+		} catch (IllegalStateException e) {
+			setStatus(getString(R.string.audio_recording_error) + ": " + e.getMessage());
 		}
 	}
 
