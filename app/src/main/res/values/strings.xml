@@ -76,6 +76,15 @@
 	<string name="usb_host_device_removed">USB device disconnected during inspection</string>
 	<string name="usb_host_unavailable">USB Host service is unavailable</string>
 	<string name="usb_host_copy_report">Copy report</string>
+	<string name="usb_capture_listening">Listening via USB capture adapter (48 kHz stereo)</string>
+	<string name="usb_capture_unsupported">This build supports the detected JMTek 0C76:161E UAC1 input layout only</string>
+	<string name="usb_capture_open_failed">Could not open the USB capture adapter</string>
+	<string name="usb_capture_interface_failed">Could not claim or activate the USB audio streaming interface</string>
+	<string name="usb_capture_rate_failed">The adapter rejected the 48 kHz sampling-rate request</string>
+	<string name="usb_capture_start_failed">Could not start the USB isochronous capture stream</string>
+	<string name="usb_capture_disconnected">USB capture adapter disconnected or stopped sending audio</string>
+	<string name="usb_capture_stop_failed">USB capture is still stopping. Reconnect after it finishes.</string>
+	<string name="usb_capture_fixed_rate">This USB adapter provides 48 kHz audio only</string>
 	<string name="usb_audio_route_failed">Could not route audio to the USB input device</string>
 	<string name="source_audio_file">Audio File</string>
 	<string name="source_audio_file_turbo">Audio File (Turbo)</string>
