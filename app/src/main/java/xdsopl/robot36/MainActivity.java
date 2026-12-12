@@ -7,6 +7,29 @@ Copyright 2024 Ahmet Inan <xdsopl@gmail.com>
 package xdsopl.robot36;
 
 import android.Manifest;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.ServiceConnection;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
+import android.hardware.usb.UsbManager;
+import android.media.AudioAttributes;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -46,6 +69,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.ImageView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -84,6 +108,33 @@ import java.util.concurrent.Executors;
 public class MainActivity extends AppCompatActivity {
 
 	private static final int AUDIO_SOURCE_USB = -1;
+	private static final String ACTION_USB_PERMISSION = "xdsopl.robot36.USB_PERMISSION";
+
+	private UsbManager usbManager;
+	private UsbDevice pendingUsbDevice;
+	private boolean usbReceiverRegistered;
+	private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+		@Override
+		public void onReceive(Context context, Intent intent) {
+			String action = intent.getAction();
+			UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+			if (ACTION_USB_PERMISSION.equals(action)) {
+				boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+				if (granted && device != null) {
+					pendingUsbDevice = null;
+					showUsbHostDeviceReport(device);
+				} else {
+					pendingUsbDevice = null;
+					setStatus(R.string.usb_host_permission_denied);
+				}
+			} else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)
+					&& device != null && pendingUsbDevice != null
+					&& device.getDeviceName().equals(pendingUsbDevice.getDeviceName())) {
+				pendingUsbDevice = null;
+					setStatus(R.string.usb_host_device_removed);
+			}
+		}
+	};
 
 	private Bitmap scopeBitmap;
 	private PixelBuffer scopeBuffer;
@@ -264,6 +315,174 @@ public class MainActivity extends AppCompatActivity {
 					} else {
 						setAudioSource(AUDIO_SOURCE_USB);
 					}
+				})
+				.setNegativeButton(R.string.close, null)
+				.show();
+	}
+
+	private boolean isUsbAudioDevice(UsbDevice device) {
+		for (int i = 0; i < device.getInterfaceCount(); ++i)
+			if (device.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_AUDIO)
+				return true;
+		return false;
+	}
+
+	private String describeUsbHostDevice(UsbDevice device) {
+		String product = "USB audio device";
+		try {
+			if (device.getProductName() != null && device.getProductName().length() > 0)
+				product = device.getProductName();
+		} catch (SecurityException ignored) {
+		}
+		return String.format(Locale.US, "%s (VID:PID %04X:%04X, %d interfaces)",
+				product, device.getVendorId(), device.getProductId(), device.getInterfaceCount());
+	}
+
+	private void probeUsbAudioDevice() {
+		if (usbManager == null) {
+			setStatus(R.string.usb_host_unavailable);
+			return;
+		}
+		List<UsbDevice> devices = new ArrayList<>();
+		for (UsbDevice device : usbManager.getDeviceList().values())
+			if (isUsbAudioDevice(device))
+				devices.add(device);
+
+		if (devices.isEmpty()) {
+			StringBuilder report = new StringBuilder(getString(R.string.usb_host_no_audio_devices));
+			for (UsbDevice device : usbManager.getDeviceList().values())
+				report.append("\\n\\n").append(describeUsbHostDevice(device));
+			showUsbHostReport(getString(R.string.usb_host_probe_title), report.toString());
+			return;
+		}
+
+		CharSequence[] names = new CharSequence[devices.size()];
+		for (int i = 0; i < devices.size(); ++i)
+			names[i] = describeUsbHostDevice(devices.get(i));
+		new AlertDialog.Builder(this)
+				.setTitle(R.string.usb_host_select_device)
+				.setItems(names, (dialog, which) -> requestUsbHostPermission(devices.get(which)))
+				.setNegativeButton(R.string.close, null)
+				.show();
+	}
+
+	private void requestUsbHostPermission(UsbDevice device) {
+		if (usbManager.hasPermission(device)) {
+			showUsbHostDeviceReport(device);
+			return;
+		}
+		pendingUsbDevice = device;
+		int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+			flags |= PendingIntent.FLAG_MUTABLE;
+		Intent permissionIntent = new Intent(ACTION_USB_PERMISSION);
+		permissionIntent.setPackage(getPackageName());
+		PendingIntent pendingIntent = PendingIntent.getBroadcast(this, 0, permissionIntent, flags);
+		usbManager.requestPermission(device, pendingIntent);
+	}
+
+	private String usbEndpointTypeName(int type) {
+		switch (type) {
+			case UsbConstants.USB_ENDPOINT_XFER_ISOC:
+				return "isochronous";
+			case UsbConstants.USB_ENDPOINT_XFER_BULK:
+				return "bulk";
+			case UsbConstants.USB_ENDPOINT_XFER_INT:
+				return "interrupt";
+			default:
+				return "control";
+		}
+	}
+
+	private void showUsbHostDeviceReport(UsbDevice device) {
+		UsbDeviceConnection connection = null;
+		StringBuilder report = new StringBuilder();
+		report.append(describeUsbHostDevice(device)).append('\\n');
+		report.append(String.format(Locale.US,
+				"USB class %02X, subclass %02X, protocol %02X\\n",
+				device.getDeviceClass(), device.getDeviceSubclass(), device.getDeviceProtocol()));
+		report.append("Device name: ").append(device.getDeviceName()).append('\\n');
+		try {
+			CharSequence manufacturer = device.getManufacturerName();
+			if (manufacturer != null) report.append("Manufacturer: ").append(manufacturer).append('\\n');
+		} catch (SecurityException ignored) {
+		}
+		try {
+			connection = usbManager.openDevice(device);
+			if (connection == null) {
+				report.append("\\nCould not open the USB device.");
+			} else {
+				try {
+					String serial = connection.getSerial();
+					if (serial != null && !serial.isEmpty())
+						report.append("Serial: ").append(serial).append('\\n');
+				} catch (Exception ignored) {
+				}
+			}
+		} catch (Exception e) {
+			report.append("\\nOpen error: ").append(e.getClass().getSimpleName())
+					.append(": ").append(e.getMessage());
+		}
+
+		for (int i = 0; i < device.getInterfaceCount(); ++i) {
+			UsbInterface usbInterface = device.getInterface(i);
+			report.append(String.format(Locale.US,
+					"\\nInterface %d: id=%d alt=%d class=%02X subclass=%02X protocol=%02X\\n",
+					i, usbInterface.getId(), usbInterface.getAlternateSetting(),
+					usbInterface.getInterfaceClass(), usbInterface.getInterfaceSubclass(),
+					usbInterface.getInterfaceProtocol()));
+			for (int j = 0; j < usbInterface.getEndpointCount(); ++j) {
+				UsbEndpoint endpoint = usbInterface.getEndpoint(j);
+				report.append(String.format(Locale.US,
+						"  EP %02X %s %s maxPacket=%d interval=%d\\n",
+						endpoint.getAddress(),
+					endpoint.getDirection() == UsbConstants.USB_DIR_IN ? "IN" : "OUT",
+						usbEndpointTypeName(endpoint.getType()),
+						endpoint.getMaxPacketSize(), endpoint.getInterval()));
+			}
+		}
+
+		if (connection != null) {
+			byte[] descriptors = null;
+			try {
+				descriptors = connection.getRawDescriptors();
+			} catch (Exception e) {
+				report.append("\\nDescriptor read error: ").append(e.getMessage());
+			}
+			if (descriptors != null) {
+				report.append("\\nRaw descriptors (").append(descriptors.length).append(" bytes):\\n");
+				int limit = Math.min(descriptors.length, 1024);
+				for (int offset = 0; offset < limit; offset += 16) {
+					report.append(String.format(Locale.US, "%04X: ", offset));
+					int end = Math.min(offset + 16, limit);
+					for (int k = offset; k < end; ++k)
+						report.append(String.format(Locale.US, "%02X ", descriptors[k] & 0xFF));
+					report.append('\\n');
+				}
+				if (descriptors.length > limit)
+					report.append("... truncated ...\\n");
+			}
+			connection.close();
+		}
+		report.append("\\nThis is a descriptor probe only. Direct USB audio streaming is not enabled in this build.");
+		showUsbHostReport(getString(R.string.usb_host_report_title), report.toString());
+	}
+
+	private void showUsbHostReport(String title, String report) {
+		TextView text = new TextView(this);
+		int padding = (int) (16 * getResources().getDisplayMetrics().density);
+		text.setPadding(padding, padding, padding, padding);
+		text.setText(report);
+		text.setTextIsSelectable(true);
+		ScrollView scroll = new ScrollView(this);
+		scroll.addView(text);
+		new AlertDialog.Builder(this)
+				.setTitle(title)
+				.setView(scroll)
+				.setPositiveButton(R.string.usb_host_copy_report, (dialog, which) -> {
+					ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+					if (clipboard != null)
+						clipboard.setPrimaryClip(ClipData.newPlainText("USB audio report", report));
 				})
 				.setNegativeButton(R.string.close, null)
 				.show();
@@ -1059,6 +1278,15 @@ public class MainActivity extends AppCompatActivity {
 		}
 		super.onCreate(state);
 		audioManager = getSystemService(AudioManager.class);
+		usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
+		IntentFilter usbFilter = new IntentFilter(ACTION_USB_PERMISSION);
+		usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+		usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+		if (Build.VERSION.SDK_INT >= 33)
+			registerReceiver(usbReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED);
+		else
+			registerReceiver(usbReceiver, usbFilter);
+		usbReceiverRegistered = true;
 		setLanguage(language);
 		Configuration config = getResources().getConfiguration();
 		EdgeToEdge.enable(this);
@@ -1254,6 +1482,10 @@ public class MainActivity extends AppCompatActivity {
 		}
 		if (id == R.id.action_set_source_usb_audio) {
 			selectUsbAudioInput();
+			return true;
+		}
+		if (id == R.id.action_probe_usb_audio) {
+			probeUsbAudioDevice();
 			return true;
 		}
 		if (id == R.id.action_set_source_playback_capture) {
@@ -1544,6 +1776,10 @@ public class MainActivity extends AppCompatActivity {
 		captureConnection = null;
 		if (audioManager != null)
 			audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+		if (usbReceiverRegistered) {
+			unregisterReceiver(usbReceiver);
+			usbReceiverRegistered = false;
+		}
 		storeExecutor.shutdown();
 		super.onDestroy();
 	}
