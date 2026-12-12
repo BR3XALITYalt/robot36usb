@@ -100,7 +100,17 @@ public class MainActivity extends AppCompatActivity {
 
 	private UsbManager usbManager;
 	private UsbDevice pendingUsbDevice;
+	private boolean pendingUsbCapture;
 	private boolean usbReceiverRegistered;
+	private UsbDevice selectedUsbAudioDevice;
+	private UsbDeviceConnection usbCaptureConnection;
+	private UsbInterface usbCaptureInterface;
+	private UsbEndpoint usbCaptureEndpoint;
+	private UsbIsoCapture usbIsoCapture;
+	private Thread usbCaptureThread;
+	private volatile boolean usbCaptureRunning;
+	private int usbHostVendorId = -1;
+	private int usbHostProductId = -1;
 	private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
 		@Override
 		public void onReceive(Context context, Intent intent) {
@@ -108,18 +118,31 @@ public class MainActivity extends AppCompatActivity {
 			UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
 			if (ACTION_USB_PERMISSION.equals(action)) {
 				boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+				boolean startCapture = pendingUsbCapture;
+				pendingUsbDevice = null;
+				pendingUsbCapture = false;
 				if (granted && device != null) {
-					pendingUsbDevice = null;
-					showUsbHostDeviceReport(device);
+					if (startCapture)
+						startUsbAudioCapture(device);
+					else
+						showUsbHostDeviceReport(device);
 				} else {
-					pendingUsbDevice = null;
 					setStatus(R.string.usb_host_permission_denied);
 				}
-			} else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)
-					&& device != null && pendingUsbDevice != null
-					&& device.getDeviceName().equals(pendingUsbDevice.getDeviceName())) {
-				pendingUsbDevice = null;
-					setStatus(R.string.usb_host_device_removed);
+			} else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action) && device != null) {
+				if (pendingUsbDevice != null &&
+						device.getDeviceName().equals(pendingUsbDevice.getDeviceName())) {
+					pendingUsbDevice = null;
+					pendingUsbCapture = false;
+				}
+				if (selectedUsbAudioDevice != null &&
+						device.getDeviceName().equals(selectedUsbAudioDevice.getDeviceName())) {
+					stopUsbAudioCapture();
+					selectedUsbAudioDevice = null;
+					usbHostVendorId = -1;
+					usbHostProductId = -1;
+					setStatus(R.string.usb_capture_disconnected);
+				}
 			}
 		}
 	};
@@ -171,7 +194,7 @@ public class MainActivity extends AppCompatActivity {
 	};
 
 	private void refreshUsbAudioRoute() {
-		if (audioSource == AUDIO_SOURCE_USB && fileReader == null) {
+		if (audioSource != AUDIO_SOURCE_USB && fileReader == null) {
 			activeUsbDeviceId = -1;
 			initAudioRecord();
 		}
@@ -355,11 +378,21 @@ public class MainActivity extends AppCompatActivity {
 	}
 
 	private void requestUsbHostPermission(UsbDevice device) {
+		requestUsbHostPermission(device, false);
+	}
+
+	private void requestUsbHostPermission(UsbDevice device, boolean startCapture) {
+		if (usbManager == null || device == null)
+			return;
 		if (usbManager.hasPermission(device)) {
-			showUsbHostDeviceReport(device);
+			if (startCapture)
+				startUsbAudioCapture(device);
+			else
+				showUsbHostDeviceReport(device);
 			return;
 		}
 		pendingUsbDevice = device;
+		pendingUsbCapture = startCapture;
 		int flags = PendingIntent.FLAG_UPDATE_CURRENT;
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
 			flags |= PendingIntent.FLAG_MUTABLE;
@@ -367,6 +400,489 @@ public class MainActivity extends AppCompatActivity {
 		permissionIntent.setPackage(getPackageName());
 		PendingIntent pendingIntent = PendingIntent.getBroadcast(this, 0, permissionIntent, flags);
 		usbManager.requestPermission(device, pendingIntent);
+	}
+
+	private void selectUsbHostAudioInput() {
+		if (usbManager == null) {
+			setStatus(R.string.usb_host_unavailable);
+			return;
+		}
+		List<UsbDevice> devices = new ArrayList<>();
+		for (UsbDevice device : usbManager.getDeviceList().values())
+			if (isUsbAudioDevice(device))
+				devices.add(device);
+
+		if (devices.isEmpty()) {
+			setStatus(R.string.usb_host_no_audio_devices);
+			return;
+		}
+		CharSequence[] names = new CharSequence[devices.size()];
+		for (int i = 0; i < devices.size(); ++i)
+			names[i] = describeUsbHostDevice(devices.get(i));
+		new AlertDialog.Builder(this)
+				.setTitle(R.string.usb_host_select_device)
+				.setItems(names, (dialog, which) -> {
+					stopUsbAudioCapture();
+					requestUsbHostPermission(devices.get(which), true);
+				})
+				.setNegativeButton(R.string.close, null)
+				.show();
+	}
+
+	private UsbInterface findUsbAudioStreamingInterface(UsbDevice device) {
+		for (int i = 0; i < device.getInterfaceCount(); ++i) {
+			UsbInterface intf = device.getInterface(i);
+			if (intf.getInterfaceClass() != UsbConstants.USB_CLASS_AUDIO ||
+					intf.getInterfaceSubclass() != 0x02 ||
+					intf.getAlternateSetting() != 1)
+				continue;
+			for (int endpointIndex = 0; endpointIndex < intf.getEndpointCount(); ++endpointIndex) {
+				UsbEndpoint endpoint = intf.getEndpoint(endpointIndex);
+				if (endpoint.getDirection() == UsbConstants.USB_DIR_IN &&
+						endpoint.getType() == UsbConstants.USB_ENDPOINT_XFER_ISOC)
+					return intf;
+			}
+		}
+		return null;
+	}
+
+	private UsbEndpoint findIsochronousInputEndpoint(UsbInterface intf) {
+		for (int i = 0; i < intf.getEndpointCount(); ++i) {
+			UsbEndpoint endpoint = intf.getEndpoint(i);
+			if (endpoint.getDirection() == UsbConstants.USB_DIR_IN &&
+					endpoint.getType() == UsbConstants.USB_ENDPOINT_XFER_ISOC)
+				return endpoint;
+		}
+		return null;
+	}
+
+	private void startUsbAudioCapture(UsbDevice device) {
+		stopUsbAudioCapture();
+		closeAudioFile();
+		if (playbackCapture)
+			stopCapture();
+		if (audioRecord != null)
+			releaseAudioRecord();
+
+		// The first implementation targets the exact UAC1 PCM layout reported by this adapter.
+		if (device.getVendorId() != 0x0C76 || device.getProductId() != 0x161E) {
+			setStatus(R.string.usb_capture_unsupported);
+			return;
+		}
+
+		UsbInterface streamInterface = findUsbAudioStreamingInterface(device);
+		UsbEndpoint endpoint = streamInterface == null ? null :
+				findIsochronousInputEndpoint(streamInterface);
+		if (streamInterface == null || endpoint == null || endpoint.getMaxPacketSize() < 4) {
+			setStatus(R.string.usb_capture_unsupported);
+			return;
+		}
+
+		UsbDeviceConnection connection = usbManager.openDevice(device);
+		if (connection == null) {
+			setStatus(R.string.usb_capture_open_failed);
+			return;
+		}
+		boolean claimed = false;
+		UsbIsoCapture capture = null;
+		try {
+			claimed = connection.claimInterface(streamInterface, true);
+			if (!claimed || !connection.setInterface(streamInterface)) {
+				setStatus(R.string.usb_capture_interface_failed);
+				connection.close();
+				return;
+			}
+
+			// UAC1 endpoint sampling-frequency control: 48,000 Hz as a 24-bit little-endian value.
+			byte[] sampleRate = new byte[] {(byte) 0x80, (byte) 0xBB, 0x00};
+			int sampleRateResult = connection.controlTransfer(
+					0x22, 0x01, 0x0100, endpoint.getAddress(), sampleRate, 3, 1000);
+			if (sampleRateResult != 3) {
+				setStatus(R.string.usb_capture_rate_failed);
+				connection.releaseInterface(streamInterface);
+				connection.close();
+				return;
+			}
+
+			capture = new UsbIsoCapture();
+			int maxPacketSize = endpoint.getMaxPacketSize() & 0x07FF;
+			if (!capture.open(connection.getFileDescriptor(), endpoint.getAddress(),
+					maxPacketSize, 8, 8)) {
+				setStatus(R.string.usb_capture_start_failed);
+				connection.releaseInterface(streamInterface);
+				connection.close();
+				return;
+			}
+
+			selectedUsbAudioDevice = device;
+			usbHostVendorId = device.getVendorId();
+			usbHostProductId = device.getProductId();
+			usbCaptureConnection = connection;
+			usbCaptureInterface = streamInterface;
+			usbCaptureEndpoint = endpoint;
+			usbIsoCapture = capture;
+			audioSource = AUDIO_SOURCE_USB;
+			playbackCapture = false;
+			recordRate = 48000;
+			updateAudioSourceMenu();
+			updateRecordRateMenu();
+			int frameCount = recordRate / 50;
+			int outputChannels = recordChannel == 0 ? 1 : 2;
+			recordBuffer = new float[frameCount * outputChannels];
+			shortBuffer = null;
+			channelSelect = recordChannel;
+			decoder = new Decoder(scopeBuffer, imageBuffer, getString(R.string.raw_mode), recordRate);
+			decoder.setMode(currentMode);
+			stft = new ShortTimeFourierTransform(recordRate / binWidthHz, 3);
+
+			usbCaptureRunning = true;
+			final UsbIsoCapture activeCapture = capture;
+			usbCaptureThread = new Thread(() -> runUsbAudioCapture(activeCapture),
+					"Robot36UsbCapture");
+			usbCaptureThread.start();
+			setStatus(R.string.usb_capture_listening);
+		} catch (RuntimeException | LinkageError e) {
+			if (capture != null)
+				capture.close();
+			if (claimed)
+				connection.releaseInterface(streamInterface);
+			connection.close();
+			setStatus(getString(R.string.usb_capture_start_failed) + ": " + e.getMessage());
+		}
+	}
+
+	private void runUsbAudioCapture(UsbIsoCapture capture) {
+		byte[] transfer = new byte[1600];
+		byte[] pending = new byte[1604];
+		int pendingBytes = 0;
+		final int framesPerBlock = 48000 / 50;
+		final int outputChannels = recordChannel == 0 ? 1 : 2;
+		float[] block = new float[framesPerBlock * outputChannels];
+		int blockFrames = 0;
+
+		while (usbCaptureRunning) {
+			int count = capture.read(transfer);
+			if (count < 0) {
+				if (usbCaptureRunning) {
+					usbCaptureRunning = false;
+					handler.post(() -> {
+						stopUsbAudioCapture();
+						if (audioSource == AUDIO_SOURCE_USB)
+							setStatus(R.string.usb_capture_disconnected);
+					});
+				}
+				return;
+			}
+			if (count == 0)
+				continue;
+			if (pendingBytes + count > pending.length) {
+				pendingBytes = 0;
+				continue;
+			}
+			System.arraycopy(transfer, 0, pending, pendingBytes, count);
+			pendingBytes += count;
+			int usableBytes = pendingBytes - pendingBytes % 4;
+			for (int offset = 0; offset < usableBytes; offset += 4) {
+				short left = (short) ((pending[offset] & 0xFF) |
+						((pending[offset + 1] & 0xFF) << 8));
+				short right = (short) ((pending[offset + 2] & 0xFF) |
+						((pending[offset + 3] & 0xFF) << 8));
+				if (outputChannels == 1) {
+					block[blockFrames] = (left + right) / 65536.0f;
+				} else {
+					block[2 * blockFrames] = left / 32768.0f;
+					block[2 * blockFrames + 1] = right / 32768.0f;
+				}
+				blockFrames++;
+				if (blockFrames == framesPerBlock) {
+					float[] completedBlock = block;
+					handler.post(() -> {
+						if (audioSource == AUDIO_SOURCE_USB) {
+							recordBuffer = completedBlock;
+							processAudio();
+						}
+					});
+					block = new float[framesPerBlock * outputChannels];
+					blockFrames = 0;
+				}
+			}
+			pendingBytes -= usableBytes;
+			if (pendingBytes > 0)
+				System.arraycopy(pending, usableBytes, pending, 0, pendingBytes);
+		}
+	}
+
+	private void stopUsbAudioCapture() {
+		usbCaptureRunning = false;
+		UsbIsoCapture capture = usbIsoCapture;
+		Thread worker = usbCaptureThread;
+		if (capture != null)
+			capture.cancel();
+		if (worker != null && worker != Thread.currentThread()) {
+			try {
+				worker.join(1500);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		}
+		if (worker != null && worker.isAlive()) {
+			setStatus(R.string.usb_capture_stop_failed);
+			return;
+		}
+		if (capture != null)
+			capture.close();
+		if (usbCaptureConnection != null) {
+			if (usbCaptureInterface != null)
+				usbCaptureConnection.releaseInterface(usbCaptureInterface);
+			usbCaptureConnection.close();
+		}
+		usbIsoCapture = null;
+		usbCaptureThread = null;
+		usbCaptureConnection = null;
+		usbCaptureInterface = null;
+		usbCaptureEndpoint = null;
+	}
+
+
+	private void selectUsbHostAudioInput() {
+		if (usbManager == null) {
+			setStatus(R.string.usb_host_unavailable);
+			return;
+		}
+		List<UsbDevice> devices = new ArrayList<>();
+		for (UsbDevice device : usbManager.getDeviceList().values())
+			if (isUsbAudioDevice(device))
+				devices.add(device);
+
+		if (devices.isEmpty()) {
+			setStatus(R.string.usb_host_no_audio_devices);
+			return;
+		}
+		CharSequence[] names = new CharSequence[devices.size()];
+		for (int i = 0; i < devices.size(); ++i)
+			names[i] = describeUsbHostDevice(devices.get(i));
+		new AlertDialog.Builder(this)
+				.setTitle(R.string.usb_host_select_device)
+				.setItems(names, (dialog, which) -> {
+					stopUsbAudioCapture();
+					requestUsbHostPermission(devices.get(which), true);
+				})
+				.setNegativeButton(R.string.close, null)
+				.show();
+	}
+
+	private UsbInterface findUsbAudioStreamingInterface(UsbDevice device) {
+		for (int i = 0; i < device.getInterfaceCount(); ++i) {
+			UsbInterface intf = device.getInterface(i);
+			if (intf.getInterfaceClass() != UsbConstants.USB_CLASS_AUDIO ||
+					intf.getInterfaceSubclass() != 0x02 ||
+					intf.getAlternateSetting() != 1)
+				continue;
+			for (int endpointIndex = 0; endpointIndex < intf.getEndpointCount(); ++endpointIndex) {
+				UsbEndpoint endpoint = intf.getEndpoint(endpointIndex);
+				if (endpoint.getDirection() == UsbConstants.USB_DIR_IN &&
+						endpoint.getType() == UsbConstants.USB_ENDPOINT_XFER_ISOC)
+					return intf;
+			}
+		}
+		return null;
+	}
+
+	private UsbEndpoint findIsochronousInputEndpoint(UsbInterface intf) {
+		for (int i = 0; i < intf.getEndpointCount(); ++i) {
+			UsbEndpoint endpoint = intf.getEndpoint(i);
+			if (endpoint.getDirection() == UsbConstants.USB_DIR_IN &&
+					endpoint.getType() == UsbConstants.USB_ENDPOINT_XFER_ISOC)
+				return endpoint;
+		}
+		return null;
+	}
+
+	private void startUsbAudioCapture(UsbDevice device) {
+		stopUsbAudioCapture();
+		closeAudioFile();
+		if (playbackCapture)
+			stopCapture();
+		if (audioRecord != null)
+			releaseAudioRecord();
+
+		// The first implementation targets the exact UAC1 PCM layout reported by this adapter.
+		if (device.getVendorId() != 0x0C76 || device.getProductId() != 0x161E) {
+			setStatus(R.string.usb_capture_unsupported);
+			return;
+		}
+
+		UsbInterface streamInterface = findUsbAudioStreamingInterface(device);
+		UsbEndpoint endpoint = streamInterface == null ? null :
+				findIsochronousInputEndpoint(streamInterface);
+		if (streamInterface == null || endpoint == null || endpoint.getMaxPacketSize() < 4) {
+			setStatus(R.string.usb_capture_unsupported);
+			return;
+		}
+
+		UsbDeviceConnection connection = usbManager.openDevice(device);
+		if (connection == null) {
+			setStatus(R.string.usb_capture_open_failed);
+			return;
+		}
+		boolean claimed = false;
+		UsbIsoCapture capture = null;
+		try {
+			claimed = connection.claimInterface(streamInterface, true);
+			if (!claimed || !connection.setInterface(streamInterface)) {
+				setStatus(R.string.usb_capture_interface_failed);
+				connection.close();
+				return;
+			}
+
+			// UAC1 endpoint sampling-frequency control: 48,000 Hz as a 24-bit little-endian value.
+			byte[] sampleRate = new byte[] {(byte) 0x80, (byte) 0xBB, 0x00};
+			int sampleRateResult = connection.controlTransfer(
+					0x22, 0x01, 0x0100, endpoint.getAddress(), sampleRate, 3, 1000);
+			if (sampleRateResult != 3) {
+				setStatus(R.string.usb_capture_rate_failed);
+				connection.releaseInterface(streamInterface);
+				connection.close();
+				return;
+			}
+
+			capture = new UsbIsoCapture();
+			int maxPacketSize = endpoint.getMaxPacketSize() & 0x07FF;
+			if (!capture.open(connection.getFileDescriptor(), endpoint.getAddress(),
+					maxPacketSize, 8, 8)) {
+				setStatus(R.string.usb_capture_start_failed);
+				connection.releaseInterface(streamInterface);
+				connection.close();
+				return;
+			}
+
+			selectedUsbAudioDevice = device;
+			usbHostVendorId = device.getVendorId();
+			usbHostProductId = device.getProductId();
+			usbCaptureConnection = connection;
+			usbCaptureInterface = streamInterface;
+			usbCaptureEndpoint = endpoint;
+			usbIsoCapture = capture;
+			audioSource = AUDIO_SOURCE_USB;
+			playbackCapture = false;
+			recordRate = 48000;
+			updateAudioSourceMenu();
+			updateRecordRateMenu();
+			int frameCount = recordRate / 50;
+			int outputChannels = recordChannel == 0 ? 1 : 2;
+			recordBuffer = new float[frameCount * outputChannels];
+			shortBuffer = null;
+			channelSelect = recordChannel;
+			decoder = new Decoder(scopeBuffer, imageBuffer, getString(R.string.raw_mode), recordRate);
+			decoder.setMode(currentMode);
+			stft = new ShortTimeFourierTransform(recordRate / binWidthHz, 3);
+
+			usbCaptureRunning = true;
+			final UsbIsoCapture activeCapture = capture;
+			usbCaptureThread = new Thread(() -> runUsbAudioCapture(activeCapture),
+					"Robot36UsbCapture");
+			usbCaptureThread.start();
+			setStatus(R.string.usb_capture_listening);
+		} catch (RuntimeException | LinkageError e) {
+			if (capture != null)
+				capture.close();
+			if (claimed)
+				connection.releaseInterface(streamInterface);
+			connection.close();
+			setStatus(getString(R.string.usb_capture_start_failed) + ": " + e.getMessage());
+		}
+	}
+
+	private void runUsbAudioCapture(UsbIsoCapture capture) {
+		byte[] transfer = new byte[1600];
+		byte[] pending = new byte[1604];
+		int pendingBytes = 0;
+		final int framesPerBlock = 48000 / 50;
+		final int outputChannels = recordChannel == 0 ? 1 : 2;
+		float[] block = new float[framesPerBlock * outputChannels];
+		int blockFrames = 0;
+
+		while (usbCaptureRunning) {
+			int count = capture.read(transfer);
+			if (count < 0) {
+				if (usbCaptureRunning) {
+					usbCaptureRunning = false;
+					handler.post(() -> {
+						stopUsbAudioCapture();
+						if (audioSource == AUDIO_SOURCE_USB)
+							setStatus(R.string.usb_capture_disconnected);
+					});
+				}
+				return;
+			}
+			if (count == 0)
+				continue;
+			if (pendingBytes + count > pending.length) {
+				pendingBytes = 0;
+				continue;
+			}
+			System.arraycopy(transfer, 0, pending, pendingBytes, count);
+			pendingBytes += count;
+			int usableBytes = pendingBytes - pendingBytes % 4;
+			for (int offset = 0; offset < usableBytes; offset += 4) {
+				short left = (short) ((pending[offset] & 0xFF) |
+						((pending[offset + 1] & 0xFF) << 8));
+				short right = (short) ((pending[offset + 2] & 0xFF) |
+						((pending[offset + 3] & 0xFF) << 8));
+				if (outputChannels == 1) {
+					block[blockFrames] = (left + right) / 65536.0f;
+				} else {
+					block[2 * blockFrames] = left / 32768.0f;
+					block[2 * blockFrames + 1] = right / 32768.0f;
+				}
+				blockFrames++;
+				if (blockFrames == framesPerBlock) {
+					float[] completedBlock = block;
+					handler.post(() -> {
+						if (audioSource == AUDIO_SOURCE_USB) {
+							recordBuffer = completedBlock;
+							processAudio();
+						}
+					});
+					block = new float[framesPerBlock * outputChannels];
+					blockFrames = 0;
+				}
+			}
+			pendingBytes -= usableBytes;
+			if (pendingBytes > 0)
+				System.arraycopy(pending, usableBytes, pending, 0, pendingBytes);
+		}
+	}
+
+	private void stopUsbAudioCapture() {
+		usbCaptureRunning = false;
+		UsbIsoCapture capture = usbIsoCapture;
+		Thread worker = usbCaptureThread;
+		if (capture != null)
+			capture.cancel();
+		if (worker != null && worker != Thread.currentThread()) {
+			try {
+				worker.join(1500);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		}
+		if (worker != null && worker.isAlive()) {
+			setStatus(R.string.usb_capture_stop_failed);
+			return;
+		}
+		if (capture != null)
+			capture.close();
+		if (usbCaptureConnection != null) {
+			if (usbCaptureInterface != null)
+				usbCaptureConnection.releaseInterface(usbCaptureInterface);
+			usbCaptureConnection.close();
+		}
+		usbIsoCapture = null;
+		usbCaptureThread = null;
+		usbCaptureConnection = null;
+		usbCaptureInterface = null;
+		usbCaptureEndpoint = null;
 	}
 
 	private String usbEndpointTypeName(int type) {
@@ -685,6 +1201,12 @@ public class MainActivity extends AppCompatActivity {
 	}
 
 	private void initAudioRecord() {
+		// Direct USB capture has its own isochronous input pipeline.
+		if (audioSource == AUDIO_SOURCE_USB) {
+			if (audioRecord != null)
+				releaseAudioRecord();
+			return;
+		}
 		// Audio settings take effect once the audio file has ended.
 		if (fileReader != null)
 			return;
@@ -999,6 +1521,8 @@ public class MainActivity extends AppCompatActivity {
 	}
 
 	private void startListening() {
+		if (audioSource == AUDIO_SOURCE_USB)
+			return;
 		AudioRecord record = audioRecord;
 		if (record == null)
 			return;
@@ -1048,11 +1572,17 @@ public class MainActivity extends AppCompatActivity {
 	}
 
 	private void stopListening() {
-		if (audioRecord != null)
+		if (audioSource != AUDIO_SOURCE_USB && audioRecord != null)
 			audioRecord.stop();
 	}
 
 	private void setRecordRate(int newSampleRate) {
+		if (audioSource == AUDIO_SOURCE_USB) {
+			recordRate = 48000;
+			updateRecordRateMenu();
+			setStatus(R.string.usb_capture_fixed_rate);
+			return;
+		}
 		if (recordRate == newSampleRate)
 			return;
 		recordRate = newSampleRate;
@@ -1065,12 +1595,33 @@ public class MainActivity extends AppCompatActivity {
 			return;
 		recordChannel = newChannelSelect;
 		updateRecordChannelMenu();
-		initAudioRecord();
+		if (audioSource == AUDIO_SOURCE_USB && selectedUsbAudioDevice != null) {
+			stopUsbAudioCapture();
+			requestUsbHostPermission(selectedUsbAudioDevice, true);
+		} else {
+			initAudioRecord();
+		}
 	}
 
 	private void setAudioSource(int newAudioSource) {
+		if (newAudioSource == AUDIO_SOURCE_USB) {
+			if (audioSource != AUDIO_SOURCE_USB) {
+				stopUsbAudioCapture();
+				audioSource = AUDIO_SOURCE_USB;
+				closeAudioFile();
+				if (playbackCapture)
+					stopCapture();
+				if (audioRecord != null)
+					releaseAudioRecord();
+				updateAudioSourceMenu();
+			}
+			selectUsbHostAudioInput();
+			return;
+		}
 		if (audioSource == newAudioSource && !playbackCapture && fileReader == null)
 			return;
+		if (audioSource == AUDIO_SOURCE_USB)
+			stopUsbAudioCapture();
 		audioSource = newAudioSource;
 		closeAudioFile();
 		if (playbackCapture) {
@@ -1211,6 +1762,8 @@ public class MainActivity extends AppCompatActivity {
 		state.putInt("recordChannel", recordChannel);
 		state.putInt("audioSource", audioSource);
 		state.putInt("usbDeviceId", usbDeviceId);
+		state.putInt("usbHostVendorId", usbHostVendorId);
+		state.putInt("usbHostProductId", usbHostProductId);
 		state.putInt("audioFormat", audioFormat);
 		state.putBoolean("autoSave", autoSave);
 		state.putBoolean("showSpectrogram", showSpectrogram);
@@ -1226,6 +1779,8 @@ public class MainActivity extends AppCompatActivity {
 		edit.putInt("recordChannel", recordChannel);
 		edit.putInt("audioSource", audioSource);
 		edit.putInt("usbDeviceId", usbDeviceId);
+		edit.putInt("usbHostVendorId", usbHostVendorId);
+		edit.putInt("usbHostProductId", usbHostProductId);
 		edit.putInt("audioFormat", audioFormat);
 		edit.putBoolean("autoSave", autoSave);
 		edit.putBoolean("showSpectrogram", showSpectrogram);
@@ -1249,6 +1804,8 @@ public class MainActivity extends AppCompatActivity {
 			recordChannel = pref.getInt("recordChannel", defaultChannelSelect);
 			audioSource = pref.getInt("audioSource", defaultAudioSource);
 			usbDeviceId = pref.getInt("usbDeviceId", -1);
+			usbHostVendorId = pref.getInt("usbHostVendorId", -1);
+			usbHostProductId = pref.getInt("usbHostProductId", -1);
 			audioFormat = pref.getInt("audioFormat", defaultAudioFormat);
 			autoSave = pref.getBoolean("autoSave", defaultAutoSave);
 			showSpectrogram = pref.getBoolean("showSpectrogram", defaultShowSpectrogram);
@@ -1259,6 +1816,8 @@ public class MainActivity extends AppCompatActivity {
 			recordChannel = state.getInt("recordChannel", defaultChannelSelect);
 			audioSource = state.getInt("audioSource", defaultAudioSource);
 			usbDeviceId = state.getInt("usbDeviceId", -1);
+			usbHostVendorId = state.getInt("usbHostVendorId", -1);
+			usbHostProductId = state.getInt("usbHostProductId", -1);
 			audioFormat = state.getInt("audioFormat", defaultAudioFormat);
 			autoSave = state.getBoolean("autoSave", defaultAutoSave);
 			showSpectrogram = state.getBoolean("showSpectrogram", defaultShowSpectrogram);
@@ -1469,7 +2028,7 @@ public class MainActivity extends AppCompatActivity {
 			return true;
 		}
 		if (id == R.id.action_set_source_usb_audio) {
-			selectUsbAudioInput();
+			setAudioSource(AUDIO_SOURCE_USB);
 			return true;
 		}
 		if (id == R.id.action_probe_usb_audio) {
@@ -1739,16 +2298,36 @@ public class MainActivity extends AppCompatActivity {
 
 	@Override
 	protected void onResume() {
-		startListening();
+		if (audioSource == AUDIO_SOURCE_USB) {
+			UsbDevice attached = findSelectedUsbAudioDevice();
+			if (attached != null)
+				requestUsbHostPermission(attached, true);
+			else if (usbHostVendorId >= 0)
+				setStatus(R.string.usb_capture_disconnected);
+		} else {
+			startListening();
+		}
 		if (audioTrack != null)
 			audioTrack.play();
 		super.onResume();
 	}
 
+	private UsbDevice findSelectedUsbAudioDevice() {
+		if (usbManager == null || usbHostVendorId < 0 || usbHostProductId < 0)
+			return selectedUsbAudioDevice;
+		for (UsbDevice device : usbManager.getDeviceList().values())
+			if (device.getVendorId() == usbHostVendorId &&
+					device.getProductId() == usbHostProductId)
+				return device;
+		return null;
+	}
+
 	@Override
 	protected void onPause() {
 		// Playback capture keeps decoding while other apps are in the foreground.
-		if (!playbackCapture)
+		if (audioSource == AUDIO_SOURCE_USB)
+			stopUsbAudioCapture();
+		else if (!playbackCapture)
 			stopListening();
 		if (audioTrack != null)
 			audioTrack.pause();
@@ -1758,6 +2337,7 @@ public class MainActivity extends AppCompatActivity {
 
 	@Override
 	protected void onDestroy() {
+		stopUsbAudioCapture();
 		closeAudioFile();
 		if (captureConnection != null)
 			unbindService(captureConnection);
