@@ -67,6 +67,15 @@
 	<string name="usb_audio_not_found_details">Android reports no supported external input. Its current input-device list is:</string>
 	<string name="usb_audio_no_inputs_reported">Android did not report any audio input devices.</string>
 	<string name="usb_audio_not_found">No external audio input detected</string>
+	<string name="usb_host_probe">Probe USB audio device</string>
+	<string name="usb_host_probe_title">USB host scan</string>
+	<string name="usb_host_select_device">Select USB Audio Class device</string>
+	<string name="usb_host_report_title">USB device descriptors</string>
+	<string name="usb_host_no_audio_devices">No USB Audio Class device is visible to Android USB Host.</string>
+	<string name="usb_host_permission_denied">USB device permission was denied</string>
+	<string name="usb_host_device_removed">USB device disconnected during inspection</string>
+	<string name="usb_host_unavailable">USB Host service is unavailable</string>
+	<string name="usb_host_copy_report">Copy report</string>
 	<string name="usb_audio_route_failed">Could not route audio to the USB input device</string>
 	<string name="source_audio_file">Audio File</string>
 	<string name="source_audio_file_turbo">Audio File (Turbo)</string>
