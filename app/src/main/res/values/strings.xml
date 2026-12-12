@@ -60,6 +60,11 @@
 	<string name="source_voice_recognition">Voice Recognition</string>
 	<string name="source_unprocessed">Unprocessed</string>
 	<string name="source_playback_capture">Playback Capture</string>
+	<string name="source_usb_audio">USB Audio</string>
+	<string name="usb_audio_select">Select USB audio input</string>
+	<string name="usb_audio_device">USB audio device %1$d</string>
+	<string name="usb_audio_not_found">No USB audio input device is connected</string>
+	<string name="usb_audio_route_failed">Could not route audio to the USB input device</string>
 	<string name="source_audio_file">Audio File</string>
 	<string name="source_audio_file_turbo">Audio File (Turbo)</string>
 	<string name="audio_format">Audio Format</string>
