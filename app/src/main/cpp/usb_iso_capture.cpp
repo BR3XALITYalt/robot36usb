@@ -17,6 +17,7 @@ namespace {
 
 struct IsoSlot {
     usbdevfs_urb* urb = nullptr;
+    bool submitted = false;
 };
 
 struct IsoStream {
@@ -60,22 +61,41 @@ void discardAll(const std::shared_ptr<IsoStream>& stream) {
     std::lock_guard<std::mutex> lock(stream->submitMutex);
     stream->cancelled.store(true, std::memory_order_release);
     for (IsoSlot& slot : stream->slots) {
-        if (slot.urb != nullptr) {
+        if (slot.urb != nullptr && slot.submitted) {
             if (ioctl(stream->fd, USBDEVFS_DISCARDURB, slot.urb) != 0 &&
                     errno != EINVAL && errno != ENOENT && errno != ENODEV) {
-                // The stream is already being torn down. A failed discard is handled by close.
+                // Continue cancelling the remaining requests during teardown.
             }
         }
     }
 }
 
+// Called only when no Java reader thread is running. Every successfully submitted URB must be
+// reaped before its memory is freed, even when cancellation has just completed it.
 void drainCompleted(const std::shared_ptr<IsoStream>& stream) {
     if (!stream || stream->fd < 0) return;
     for (;;) {
+        int pending = 0;
+        {
+            std::lock_guard<std::mutex> lock(stream->submitMutex);
+            for (const IsoSlot& slot : stream->slots)
+                if (slot.submitted) ++pending;
+        }
+        if (pending == 0) return;
+
         usbdevfs_urb* completed = nullptr;
-        if (ioctl(stream->fd, USBDEVFS_REAPURBNDELAY, &completed) != 0) {
-            if (errno == EINTR) continue;
-            break;
+        int result;
+        do {
+            result = ioctl(stream->fd, USBDEVFS_REAPURB, &completed);
+        } while (result != 0 && errno == EINTR);
+
+        if (result != 0 || completed == nullptr) return;
+
+        const int index = static_cast<int>(
+                reinterpret_cast<intptr_t>(completed->usercontext));
+        if (index >= 0 && index < stream->urbCount) {
+            std::lock_guard<std::mutex> lock(stream->submitMutex);
+            stream->slots[static_cast<size_t>(index)].submitted = false;
         }
     }
 }
@@ -92,7 +112,9 @@ bool submitSlot(const std::shared_ptr<IsoStream>& stream, IsoSlot& slot) {
         urb->iso_frame_desc[i].length = static_cast<unsigned int>(stream->maxPacketSize);
     }
 
-    return ioctl(stream->fd, USBDEVFS_SUBMITURB, urb) == 0;
+    if (ioctl(stream->fd, USBDEVFS_SUBMITURB, urb) != 0) return false;
+    slot.submitted = true;
+    return true;
 }
 
 } // namespace
@@ -191,6 +213,10 @@ Java_xdsopl_robot36_UsbIsoCapture_nativeRead(
     const int slotIndex = static_cast<int>(
             reinterpret_cast<intptr_t>(completed->usercontext));
     if (slotIndex < 0 || slotIndex >= stream->urbCount) return -1;
+    {
+        std::lock_guard<std::mutex> lock(stream->submitMutex);
+        stream->slots[static_cast<size_t>(slotIndex)].submitted = false;
+    }
 
     std::vector<jbyte> received(static_cast<size_t>(destinationLength));
     int written = 0;
