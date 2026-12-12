@@ -870,7 +870,11 @@ public class MainActivity extends AppCompatActivity {
 	private void ensureMonitorTrack() {
 		if (!monitorEnabled || fileReader != null || recordBuffer == null) return;
 		int channels = channelSelect > 0 ? 2 : 1;
-		if (monitorTrack != null && monitorSampleRate == recordRate && monitorChannels == channels) return;
+		if (monitorTrack != null && monitorSampleRate == recordRate && monitorChannels == channels) {
+			if (monitorTrack.getPlayState() != AudioTrack.PLAYSTATE_PLAYING)
+				monitorTrack.play();
+			return;
+		}
 		closeMonitorTrack();
 		int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
 		int minimum = AudioTrack.getMinBufferSize(recordRate, mask, AudioFormat.ENCODING_PCM_FLOAT);
